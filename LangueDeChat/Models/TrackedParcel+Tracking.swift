@@ -57,25 +57,44 @@ extension TrackedParcel {
         nickname ?? "\(dateText), \(carrier.displayName)"
     }
 
+    /// The status of the latest event — the same line the detail timeline
+    /// shows on top. A carrier's own summary (`TrackingInfo.currentStatus`) is
+    /// only the fallback: Sagawa's summary header lags its history table (it
+    /// still read "宅配BOX利用不可 (日時指定はこちら)" after a 再配達受付 event),
+    /// which left the Live Activity and list row a step behind the timeline.
     var currentStatus: String {
-        cachedInfo?.currentStatus ?? "Pending"
+        guard let info = cachedInfo else { return "Pending" }
+        return Self.latestStatus(in: info)
     }
 
-    /// Whether the parcel's latest status indicates final delivery.
-    /// Carriers phrase this differently — 配達完了 (Yamato/Sagawa),
-    /// お届け済 / 配達済 / お届け完了 (Japan Post variants), and
-    /// 引渡完了 (Sagawa hand-off, e.g. after a 受取先変更) all qualify.
+    private static func latestStatus(in info: TrackingInfo) -> String {
+        let latest = info.events.last { !$0.status.isEmpty }?.status
+        return latest ?? info.currentStatus
+    }
+
+    /// Whether the parcel has been delivered. Carriers phrase this
+    /// differently — 配達完了 (Yamato/Sagawa), お届け済 / 配達済 / お届け完了
+    /// (Japan Post variants), and 引渡完了 (Sagawa hand-off, e.g. after a
+    /// 受取先変更) all qualify. Either the latest event or the carrier's own
+    /// summary saying so is enough: the two can disagree in both directions.
     var isDelivered: Bool {
-        Self.deliveryMarkers.contains { currentStatus.contains($0) }
+        guard let info = cachedInfo else { return false }
+        return Self.isDelivered(info)
+    }
+
+    private static func isDelivered(_ info: TrackingInfo) -> Bool {
+        isDeliveryStatus(latestStatus(in: info)) || isDeliveryStatus(info.currentStatus)
+    }
+
+    private static func isDeliveryStatus(_ s: String) -> Bool {
+        deliveryMarkers.contains { s.contains($0) }
     }
 
     /// When the parcel was actually delivered, derived from the cached events.
     /// Returns nil if no delivered event is found.
     var deliveredAt: Date? {
         guard isDelivered else { return nil }
-        return cachedInfo?.events.first { event in
-            Self.deliveryMarkers.contains { event.status.contains($0) }
-        }?.date
+        return cachedInfo?.events.first { Self.isDeliveryStatus($0.status) }?.date
     }
 
     var orderURLValue: URL? {
@@ -85,17 +104,44 @@ extension TrackedParcel {
 
     /// Delivery stage index (0–4) for Live Activity progress bar.
     /// 0: Received  1: In Transit  2: At Hub  3: Out for Delivery  4: Delivered
+    ///
+    /// Taken from the latest event whose status names a stage. A status no
+    /// keyword covers (a carrier's new wording) keeps the stage
+    /// the parcel had already reached instead of sending the route back to
+    /// the start.
     var progressStep: DeliveryStage {
-        let s = currentStatus
-        if isDelivered { return .delivered }
-        if ["持ち出し中", "配達中"].contains(where: { s.contains($0) }) { return .outForDelivery }
-        // Includes failed attempts (ご不在/持戻), holds (保管中),
-        // reschedules (日時変更/依頼受付), and investigation (調査中).
-        if ["到着", "支店", "営業所", "作業店", "センター", "配達店",
-            "保管中", "持戻", "ご不在", "日時変更", "依頼受付", "調査中",
-            "受取場所"].contains(where: { s.contains($0) }) { return .atHub }
+        guard let info = cachedInfo else { return .received }
+        // Only `isDelivered` decides the last stop, so the list filter and the
+        // Live Activity (which ends on `isDelivered`) never disagree.
+        if Self.isDelivered(info) { return .delivered }
+        for event in info.events.reversed() {
+            if let stage = Self.stage(for: event.status) { return stage }
+        }
+        return Self.stage(for: info.currentStatus) ?? .received
+    }
+
+    /// The stage a single status names, or nil when no keyword covers it.
+    /// Never `.delivered` — that comes from `isDelivered` alone.
+    private static func stage(for s: String) -> DeliveryStage? {
+        // Back at the depot: taken back (持戻 / ご不在のため持ち戻り), holds
+        // (保管中), reschedules (日時変更/依頼受付/再配達) and investigation
+        // (調査中). Checked before the door-step markers below, since these
+        // statuses often also say ご不在 (ご不在のため保管中).
+        if ["持戻", "持ち戻", "持ち帰", "保管中", "日時変更", "依頼受付",
+            "再配達", "調査中", "受取場所"].contains(where: { s.contains($0) }) {
+            return .atHub
+        }
+        // Out for delivery, including an attempt that failed at the door
+        // (ご不在, 宅配BOX利用不可): the parcel is still with the driver.
+        if ["持ち出し中", "配達中", "ご不在", "利用不可"].contains(where: { s.contains($0) }) {
+            return .outForDelivery
+        }
+        if ["到着", "支店", "営業所", "作業店", "センター", "配達店"].contains(where: { s.contains($0) }) {
+            return .atHub
+        }
         if ["輸送中", "幹線", "発送", "積み込み"].contains(where: { s.contains($0) }) { return .inTransit }
-        return .received
+        if ["集荷", "引受", "荷物受付"].contains(where: { s.contains($0) }) { return .received }
+        return nil
     }
 
     private static let deliveryMarkers = ["配達完了", "お届け済", "お届け完了", "配達済", "引渡完了"]
