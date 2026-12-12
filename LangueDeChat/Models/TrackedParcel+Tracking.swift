@@ -98,7 +98,7 @@ extension TrackedParcel {
     /// 0: Received  1: In Transit  2: At Hub  3: Out for Delivery  4: Delivered
     ///
     /// Taken from the latest event whose status names a stage. A status no
-    /// keyword covers (宅配BOX利用不可, a carrier's new wording) keeps the stage
+    /// keyword covers (a carrier's new wording) keeps the stage
     /// the parcel had already reached instead of sending the route back to
     /// the start.
     var progressStep: DeliveryStage {
@@ -113,12 +113,19 @@ extension TrackedParcel {
 
     private static func stage(for s: String) -> DeliveryStage? {
         if deliveryMarkers.contains(where: { s.contains($0) }) { return .delivered }
-        if ["持ち出し中", "配達中"].contains(where: { s.contains($0) }) { return .outForDelivery }
-        // Includes failed attempts (ご不在/持戻/利用不可), holds (保管中),
-        // reschedules (日時変更/依頼受付/再配達), and investigation (調査中).
+        // Taken back to the depot (持戻 / ご不在のため持ち戻り) — checked before the
+        // door-step markers below, since these statuses often also say ご不在.
+        if ["持戻", "持ち戻", "持ち帰"].contains(where: { s.contains($0) }) { return .atHub }
+        // Out for delivery, including an attempt that failed at the door
+        // (ご不在, 宅配BOX利用不可): the parcel is still with the driver.
+        if ["持ち出し中", "配達中", "ご不在", "利用不可"].contains(where: { s.contains($0) }) {
+            return .outForDelivery
+        }
+        // At the depot: holds (保管中), reschedules (日時変更/依頼受付/再配達),
+        // and investigation (調査中).
         if ["到着", "支店", "営業所", "作業店", "センター", "配達店",
-            "保管中", "持戻", "ご不在", "日時変更", "依頼受付", "調査中",
-            "受取場所", "再配達", "利用不可"].contains(where: { s.contains($0) }) { return .atHub }
+            "保管中", "日時変更", "依頼受付", "調査中",
+            "受取場所", "再配達"].contains(where: { s.contains($0) }) { return .atHub }
         if ["輸送中", "幹線", "発送", "積み込み"].contains(where: { s.contains($0) }) { return .inTransit }
         if ["集荷", "引受", "荷物受付"].contains(where: { s.contains($0) }) { return .received }
         return nil
