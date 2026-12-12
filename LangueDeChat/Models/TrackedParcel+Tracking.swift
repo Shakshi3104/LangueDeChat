@@ -64,7 +64,10 @@ extension TrackedParcel {
     /// which left the Live Activity and list row a step behind the timeline.
     var currentStatus: String {
         guard let info = cachedInfo else { return "Pending" }
-        return Self.latestStatus(in: info)
+        // A page with no history rows and no header status still decodes,
+        // with an empty summary: show Pending rather than a blank line.
+        let status = Self.latestStatus(in: info)
+        return status.isEmpty ? "Pending" : status
     }
 
     private static func latestStatus(in info: TrackingInfo) -> String {
