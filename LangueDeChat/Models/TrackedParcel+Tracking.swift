@@ -57,8 +57,19 @@ extension TrackedParcel {
         nickname ?? "\(dateText), \(carrier.displayName)"
     }
 
+    /// The status of the latest event — the same line the detail timeline
+    /// shows on top. A carrier's own summary (`TrackingInfo.currentStatus`) is
+    /// only the fallback: Sagawa's summary header lags its history table (it
+    /// still read "宅配BOX利用不可 (日時指定はこちら)" after a 再配達受付 event),
+    /// which left the Live Activity and list row a step behind the timeline.
     var currentStatus: String {
-        cachedInfo?.currentStatus ?? "Pending"
+        guard let info = cachedInfo else { return "Pending" }
+        return Self.latestStatus(in: info)
+    }
+
+    private static func latestStatus(in info: TrackingInfo) -> String {
+        let latest = info.events.last { !$0.status.isEmpty }?.status
+        return latest ?? info.currentStatus
     }
 
     /// Whether the parcel's latest status indicates final delivery.
@@ -85,17 +96,32 @@ extension TrackedParcel {
 
     /// Delivery stage index (0–4) for Live Activity progress bar.
     /// 0: Received  1: In Transit  2: At Hub  3: Out for Delivery  4: Delivered
+    ///
+    /// Taken from the latest event whose status names a stage. A status no
+    /// keyword covers (宅配BOX利用不可, a carrier's new wording) keeps the stage
+    /// the parcel had already reached instead of sending the route back to
+    /// the start.
     var progressStep: DeliveryStage {
-        let s = currentStatus
         if isDelivered { return .delivered }
+        if let events = cachedInfo?.events {
+            for event in events.reversed() {
+                if let stage = Self.stage(for: event.status) { return stage }
+            }
+        }
+        return Self.stage(for: currentStatus) ?? .received
+    }
+
+    private static func stage(for s: String) -> DeliveryStage? {
+        if deliveryMarkers.contains(where: { s.contains($0) }) { return .delivered }
         if ["持ち出し中", "配達中"].contains(where: { s.contains($0) }) { return .outForDelivery }
-        // Includes failed attempts (ご不在/持戻), holds (保管中),
-        // reschedules (日時変更/依頼受付), and investigation (調査中).
+        // Includes failed attempts (ご不在/持戻/利用不可), holds (保管中),
+        // reschedules (日時変更/依頼受付/再配達), and investigation (調査中).
         if ["到着", "支店", "営業所", "作業店", "センター", "配達店",
             "保管中", "持戻", "ご不在", "日時変更", "依頼受付", "調査中",
-            "受取場所"].contains(where: { s.contains($0) }) { return .atHub }
+            "受取場所", "再配達", "利用不可"].contains(where: { s.contains($0) }) { return .atHub }
         if ["輸送中", "幹線", "発送", "積み込み"].contains(where: { s.contains($0) }) { return .inTransit }
-        return .received
+        if ["集荷", "引受", "荷物受付"].contains(where: { s.contains($0) }) { return .received }
+        return nil
     }
 
     private static let deliveryMarkers = ["配達完了", "お届け済", "お届け完了", "配達済", "引渡完了"]
