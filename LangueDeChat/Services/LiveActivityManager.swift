@@ -29,26 +29,42 @@ final class LiveActivityManager {
 
     /// Start a Live Activity for any in-progress parcel that has fetched data but
     /// no running activity yet — e.g. one added from the share extension, which
-    /// inserts the parcel straight into the shared store and never calls `start`.
+    /// inserts the parcel straight into the shared store and never calls `start`,
+    /// or one whose activity iOS ended after its 8-hour limit.
     /// Idempotent: parcels that already have an activity or aren't yet fetched
     /// are skipped.
-    func ensureStarted(for parcels: [TrackedParcel]) {
+    func ensureStarted(for parcels: [TrackedParcel]) async {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        let activities = Activity<ParcelActivityAttributes>.activities
         let running = Set(
-            Activity<ParcelActivityAttributes>.activities
+            activities
                 .filter { $0.activityState == .active }
                 .map { $0.attributes.trackingNumber }
         )
+        var restarted = Set<String>()
         for parcel in parcels
         where parcel.cachedInfo != nil && !parcel.isDelivered
             && !running.contains(parcel.trackingNumber) {
             start(for: parcel)
+            restarted.insert(parcel.trackingNumber)
+        }
+        // iOS ends an activity after 8 hours but leaves its last content on the
+        // Lock Screen for up to 4 more. An ended activity can't be updated, so
+        // take that stale card down — otherwise the old status sits next to the
+        // new activity. Done after every `start` so no await falls between
+        // reading `running` and starting, which keeps overlapping calls (launch
+        // `.task` + scenePhase) from starting the same parcel twice.
+        for leftover in activities
+        where leftover.activityState != .active
+            && restarted.contains(leftover.attributes.trackingNumber) {
+            await leftover.end(nil, dismissalPolicy: .immediate)
         }
     }
 
     func update(_ parcel: TrackedParcel) async {
         for activity in Activity<ParcelActivityAttributes>.activities {
-            guard activity.attributes.trackingNumber == parcel.trackingNumber else { continue }
+            guard activity.activityState == .active,
+                  activity.attributes.trackingNumber == parcel.trackingNumber else { continue }
             await sync(activity, to: parcel)
         }
     }
