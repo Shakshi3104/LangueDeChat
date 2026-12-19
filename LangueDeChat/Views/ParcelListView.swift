@@ -116,14 +116,14 @@ struct ParcelListView: View {
             await refreshAll()
             // Parcels added from the share extension land in the shared store
             // with no Live Activity of their own — start one once refreshed.
-            LiveActivityManager.shared.ensureStarted(for: parcels)
+            await LiveActivityManager.shared.ensureStarted(for: parcels)
         }
         .onChange(of: scenePhase) { _, newPhase in
             guard newPhase == .active else { return }
             Task {
                 await LiveActivityManager.shared.reconcile(with: parcels)
                 await refreshAll()
-                LiveActivityManager.shared.ensureStarted(for: parcels)
+                await LiveActivityManager.shared.ensureStarted(for: parcels)
             }
         }
     }
